@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>File Explorer (Web UI)</title>
+  <style>
+    :root{--bg:#071023;--panel:#0b1524;--muted:#9fb0c7;--accent:#3b82f6}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#04061a,#071022);color:#e8f1fb;min-height:100vh}
+    .wrap{display:flex;gap:18px;padding:18px}
+    .sidebar{width:320px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:10px;padding:12px}
+    .main{flex:1;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:10px;padding:12px;min-height:60vh}
+    h1{margin:0 0 8px;font-size:18px}
+    .controls{display:flex;gap:8px;margin-bottom:8px}
+    button{background:linear-gradient(90deg,#2563eb,#7c3aed);border:0;color:white;padding:8px 10px;border-radius:8px;cursor:pointer}
+    .tree{padding:8px;border-radius:8px;background:rgba(255,255,255,0.01);max-height:64vh;overflow:auto}
+    .node{padding:6px 8px;border-radius:6px;margin-bottom:6px;display:flex;align-items:center;gap:8px;cursor:pointer}
+    .node:hover{background:rgba(255,255,255,0.02)}
+    .node.active{background:linear-gradient(90deg,rgba(59,130,246,0.14),rgba(124,58,237,0.06));}
+    .children{padding-left:14px;margin-top:6px}
+    .file-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+    .file{background:rgba(255,255,255,0.015);padding:10px;border-radius:8px;min-height:80px;display:flex;flex-direction:column;gap:6px;cursor:grab}
+    .file.dragging{opacity:0.5}
+    .meta{font-size:13px;color:var(--muted)}
+    .preview{background:#071426;border-radius:8px;padding:12px;margin-top:12px}
+    input[type=text]{padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+    .toolbar{display:flex;gap:8px;align-items:center;margin-bottom:10px}
+    .drop-target{outline:2px dashed rgba(255,255,255,0.06);border-radius:8px;padding:8px}
+    .muted{color:var(--muted)}
+    .small{font-size:13px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <aside class="sidebar">
+      <h1>File Explorer</h1>
+      <div class="controls">
+        <button id="btnNewFolder">New Folder</button>
+        <button id="btnNewFile">New File</button>
+        <input id="fileInput" type="file" style="display:none" />
+        <button id="btnUpload">Upload</button>
+      </div>
+
+      <div class="tree" id="tree"></div>
+
+      <div class="small" style="margin-top:8px">Tip: drag files between folders. Double-click name to rename. Select a folder to view files.</div>
+    </aside>
+
+    <main class="main">
+      <div class="toolbar">
+        <div class="small">Current:</div>
+        <input id="path" type="text" readonly style="width:100%" />
+        <button id="btnDeleteSelected">Delete Selected</button>
+      </div>
+
+      <div id="filesArea" class="drop-target">
+        <div id="fileGrid" class="file-grid"></div>
+      </div>
+
+      <div id="preview" class="preview" style="display:none"></div>
+    </main>
+  </div>
+
+  <script>
+    /* Simple in-browser file explorer
+       Structure: node = {id,name,type:'folder'|'file',children:[],content?,created}
+       Stored in localStorage.key = explorer.v1
+    */
+
+    const STORAGE = 'explorer.v1';
+    let root = null; // root node
+    let selectedFolderId = null;
+    let selectedFileId = null;
+
+    // DOM
+    const treeEl = document.getElementById('tree');
+    const fileGrid = document.getElementById('fileGrid');
+    const pathInput = document.getElementById('path');
+    const preview = document.getElementById('preview');
+    const fileInput = document.getElementById('fileInput');
+
+    // helpers
+    function uid(){ return Math.random().toString(36).slice(2,9); }
+    function now(){ return Date.now(); }
+
+    function save(){ localStorage.setItem(STORAGE, JSON.stringify(root)); }
+    function load(){ const raw = localStorage.getItem(STORAGE); if(raw){ try{ root = JSON.parse(raw); }catch(e){ console.error(e); seed(); } } else seed(); }
+    function seed(){ root = {id:'root',name:'My Drive',type:'folder',children:[],created:now()}; save(); }
+
+    // find node by id (DFS)
+    function findNode(id, node = root){ if(node.id === id) return node; if(node.type === 'folder' && node.children){ for(const c of node.children){ const found = findNode(id,c); if(found) return found; } } return null; }
+    function findParent(childId, node = root){ if(node.type === 'folder' && node.children){ for(const c of node.children){ if(c.id === childId) return node; const deeper = findParent(childId,c); if(deeper) return deeper; } } return null; }
+
+    // render tree
+    function renderTree(){ treeEl.innerHTML = ''; const rootNode = renderNode(root); treeEl.appendChild(rootNode); }
+
+    function renderNode(node){ const el = document.createElement('div'); el.className = 'node' + (node.id===selectedFolderId ? ' active' : ''); el.dataset.id = node.id; el.innerHTML =  `${node.type==='folder' ? (node.expanded? '📂':'📁') : '📄'} <div style="flex:1">${escape(node.name)}</div> <div class="small">${node.type==='folder' ? (node.children.length+' items') : ''}</div>`;
+      el.addEventListener('click', (e)=>{ e.stopPropagation(); if(node.type==='folder'){ selectedFolderId = node.id; node.expanded = !node.expanded; selectedFileId = null; renderAll(); } else { // file clicked - open preview
+          selectedFileId = node.id; renderAll(); previewFile(node); }
+      });
+
+      // context: rename on double click
+      el.addEventListener('dblclick', (e)=>{ e.stopPropagation(); renameNode(node.id); });
+
+      if(node.type==='folder' && node.children && node.expanded){ const wrapper = document.createElement('div'); wrapper.className='children'; node.children.forEach(c=> wrapper.appendChild(renderNode(c))); el.appendChild(wrapper); }
+      // enable drop on folders
+      if(node.type==='folder'){
+        el.addEventListener('dragover', (ev)=>{ ev.preventDefault(); el.style.background='rgba(255,255,255,0.02)'; });
+        el.addEventListener('dragleave', ()=>{ el.style.background=''; });
+        el.addEventListener('drop', (ev)=>{ ev.preventDefault(); el.style.background=''; const id = ev.dataTransfer.getData('text/plain'); if(!id) return; moveNode(id, node.id); });
+      }
+
+      return el;
+    }
+
+    function renderFiles(){ fileGrid.innerHTML = ''; const folder = findNode(selectedFolderId) || root; pathInput.value = getPathFor(folder.id);
+      const files = folder.children || [];
+      files.forEach(f=>{
+        const el = document.createElement('div'); el.className='file'; el.dataset.id = f.id; el.draggable = true;
+        el.innerHTML = `<div style="font-weight:700">${escape(f.name)}</div><div class="meta">${f.type.toUpperCase()} • ${new Date(f.created).toLocaleString()}</div>`;
+        el.addEventListener('dblclick', ()=>{ if(f.type==='file') previewFile(f); else { selectedFolderId=f.id; renderAll(); } });
+        el.addEventListener('dragstart', (e)=>{ e.dataTransfer.setData('text/plain', f.id); setTimeout(()=> el.classList.add('dragging'),20); });
+        el.addEventListener('dragend', ()=> el.classList.remove('dragging'));
+        el.addEventListener('contextmenu', (ev)=>{ ev.preventDefault(); contextMenu(ev.clientX, ev.clientY, f.id); });
+        fileGrid.appendChild(el);
+      });
+    }
+
+    function renderAll(){ renderTree(); renderFiles(); preview.style.display = 'none'; }
+
+    // CRUD
+    function createFolder(name='New Folder', parentId = selectedFolderId || 'root'){ const parent = findNode(parentId); const node = {id:uid(),name, type:'folder',children:[],expanded:true,created:now()}; parent.children.unshift(node); save(); selectedFolderId = parentId; renderAll(); }
+    function createFile(name='New File.txt', content='', parentId = selectedFolderId || 'root'){ const parent = findNode(parentId); const node = {id:uid(),name,type:'file',content,created:now()}; parent.children.unshift(node); save(); renderAll(); }
+    function renameNode(id){ const n = findNode(id); if(!n) return; const newName = prompt('Rename', n.name); if(newName && newName.trim()){ n.name = newName.trim(); save(); renderAll(); } }
+    function deleteNode(id){ if(id==='root') return alert('Cannot delete root'); const p = findParent(id); if(!p) return; if(!confirm('Delete "'+findNode(id).name+'"?')) return; p.children = p.children.filter(c=>c.id!==id); save(); if(selectedFolderId===id) selectedFolderId=p.id; renderAll(); }
+    function moveNode(nodeId, targetFolderId){ const node = findNode(nodeId); const target = findNode(targetFolderId); if(!node || !target || target.type!=='folder') return; const parent = findParent(nodeId); if(parent){ parent.children = parent.children.filter(c=>c.id!==nodeId); }
+      target.children.unshift(node); save(); renderAll(); }
+
+    // helpers
+    function getPathFor(id){ const parts=[]; let cur = findNode(id) || root; while(cur){ parts.unshift(cur.name); if(cur.id==='root') break; cur = findParent(cur.id); }
+      return parts.join(' / ');
+    }
+
+    function previewFile(node){ if(node.type!=='file') return; preview.style.display='block'; preview.innerHTML = `<div style="font-weight:700;margin-bottom:8px">${escape(node.name)}</div>`;
+      if(node.content && node.content.startsWith('data:')){
+        // image or blob
+        if(node.content.startsWith('data:image')){
+          preview.innerHTML += `<img src="${node.content}" style="max-width:100%;border-radius:8px"/>`;
+        } else {
+          preview.innerHTML += `<a href="${node.content}" download="${escape(node.name)}">Download file</a>`;
+        }
+      } else if(node.content){
+        const pre = document.createElement('pre'); pre.style.whiteSpace='pre-wrap'; pre.style.maxHeight='320px'; pre.style.overflow='auto'; pre.textContent = node.content; preview.appendChild(pre);
+      } else {
+        preview.innerHTML += `<div class="small">No preview available</div>`;
+      }
+    }
+
+    function contextMenu(x,y,id){ // simple menu
+      const existing = document.getElementById('ctxMenu'); if(existing) existing.remove(); const menu = document.createElement('div'); menu.id='ctxMenu'; menu.style.position='fixed'; menu.style.left=x+'px'; menu.style.top=y+'px'; menu.style.background='#091225'; menu.style.border='1px solid rgba(255,255,255,0.03)'; menu.style.padding='6px'; menu.style.borderRadius='8px'; menu.style.zIndex=9999;
+      const actions = [{t:'Rename',fn:()=>renameNode(id)},{t:'Delete',fn:()=>deleteNode(id)},{t:'Move to...',fn:()=>{ const dest = prompt('Enter destination folder name (exact):'); if(!dest) return; const destNode = findByName(dest); if(destNode) moveNode(id,destNode.id); else alert('Folder not found');}}];
+      actions.forEach(a=>{ const b = document.createElement('div'); b.textContent=a.t; b.style.padding='6px 8px'; b.style.cursor='pointer'; b.addEventListener('click', ()=>{ a.fn(); menu.remove(); }); menu.appendChild(b); });
+      document.body.appendChild(menu);
+      document.addEventListener('click',()=>menu.remove(),{once:true});
+    }
+
+    function findByName(name, node=root){ if(node.name===name && node.type==='folder') return node; if(node.children){ for(const c of node.children){ const f = findByName(name,c); if(f) return f; } } return null; }
+
+    // file upload
+    document.getElementById('btnUpload').addEventListener('click', ()=> fileInput.click());
+    fileInput.addEventListener('change', async (e)=>{
+      const files = Array.from(e.target.files || []);
+      for(const f of files){ const data = await readFileAsDataURL(f); createFile(f.name, data); }
+      fileInput.value='';
+    });
+    function readFileAsDataURL(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
+
+    // UI wiring
+    document.getElementById('btnNewFolder').addEventListener('click', ()=>{ const name = prompt('Folder name','New Folder'); if(name) createFolder(name); });
+    document.getElementById('btnNewFile').addEventListener('click', ()=>{ const name = prompt('File name','new-file.txt'); if(name) createFile(name,''); });
+    document.getElementById('btnDeleteSelected').addEventListener('click', ()=>{
+      if(!selectedFileId) return alert('No file selected (double-click a file to preview/select)'); if(confirm('Delete selected file?')) deleteNode(selectedFileId);
+    });
+
+    // allow dropping files from OS into folder area
+    const filesArea = document.getElementById('filesArea');
+    filesArea.addEventListener('dragover', (e)=>{ e.preventDefault(); filesArea.style.outline = '2px dashed rgba(255,255,255,0.06)'; });
+    filesArea.addEventListener('dragleave', ()=>{ filesArea.style.outline=''; });
+    filesArea.addEventListener('drop', async (e)=>{ e.preventDefault(); filesArea.style.outline=''; const dt = e.dataTransfer; if(dt.files && dt.files.length>0){ const files = Array.from(dt.files); for(const f of files){ const data = await readFileAsDataURL(f); createFile(f.name, data); } }
+    });
+
+    // initial load
+    load(); if(!root) seed(); selectedFolderId = 'root'; renderAll();
+
+    // utility
+    function escape(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  </script>
+</body>
+</html>
